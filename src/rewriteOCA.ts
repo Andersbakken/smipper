@@ -5,7 +5,7 @@ const rewrites: Rewrite[] = [
     {
         pattern: /https:\/\/[^/]*nflxso.net\/genc\/nrdp\/milo\/1.0.([0-9]+)-[A-Za-z0-9]*\/milo.prod.js/,
         replacement: [
-            "https://build.dta.netflix.com/nrdp/milo/(branch=master&repoBuildNumber=",
+            "https://build.dta.netflix.com/nrdp/milo/(variantBuildNumber=",
             1,
             ")/dist/milo.prod.js"
         ]
