@@ -2,8 +2,63 @@ import { LoadResult } from "./LoadResult";
 import { Rejecter, SourceMapResolve } from "./types";
 import { Smipper } from "./Smipper";
 import { load } from "./load";
+import { rewriteLocalControl } from "./rewriteLocalControl";
 import assert from "assert";
 import sourceMap from "source-map";
+
+function loadSourceMap(smipper: Smipper, path: string): Promise<sourceMap.SourceMapConsumer> {
+    return load(smipper, path)
+        .then((jsResult: LoadResult) => {
+            const jsData = jsResult.contents;
+            const baseUrl = jsResult.resolvedUrl;
+            const idx = jsData.lastIndexOf("//# sourceMappingURL=");
+            smipper.verbose("Got the file", jsData.length, idx);
+            if (idx == -1) {
+                return baseUrl + ".map";
+            }
+
+            const end = jsData.indexOf("\n", idx + 21);
+            const mapUrl = jsData.substring(idx + 21, end === -1 ? jsData.length : end);
+            const match = /^(data:.+\/.+;)base64,/.exec(mapUrl);
+            if (match) {
+                assert(match[1] !== undefined);
+                return mapUrl.substring(match[1].length);
+            }
+            if (mapUrl.indexOf("://") != -1) {
+                return mapUrl;
+            }
+            return new URL(mapUrl, baseUrl).href;
+        })
+        .then((mapUrl) => {
+            if (mapUrl.startsWith("base64,")) {
+                return Buffer.from(mapUrl.substring(7), "base64").toString();
+            }
+            return load(smipper, mapUrl).then((r) => r.contents);
+        })
+        .then(async (sourceMapData: string) => {
+            const parsed = JSON.parse(sourceMapData);
+            return await new sourceMap.SourceMapConsumer(parsed);
+        });
+}
+
+// If a remote url fails to produce a source map, look for a file with the
+// same basename under the current working directory and try that instead.
+function loadSourceMapWithLocalFallback(smipper: Smipper, path: string): Promise<sourceMap.SourceMapConsumer> {
+    return loadSourceMap(smipper, path).catch((err: unknown) => {
+        if (!path.startsWith("http://") && !path.startsWith("https://")) {
+            throw err;
+        }
+        let local: string;
+        try {
+            local = rewriteLocalControl(smipper, path);
+        } catch (localErr: unknown) {
+            smipper.verbose("No local fallback for", path, localErr);
+            throw err;
+        }
+        smipper.verbose("Failed to load", path, err, "falling back to local file", local);
+        return loadSourceMap(smipper, local);
+    });
+}
 
 export function loadUri(smipper: Smipper, path: string): Promise<sourceMap.SourceMapConsumer> {
     if (path[0] === "/") {
@@ -16,37 +71,8 @@ export function loadUri(smipper: Smipper, path: string): Promise<sourceMap.Sourc
                 resolvers: [resolve],
                 rejecters: [reject]
             });
-            load(smipper, path)
-                .then((jsResult: LoadResult) => {
-                    const jsData = jsResult.contents;
-                    const baseUrl = jsResult.resolvedUrl;
-                    const idx = jsData.lastIndexOf("//# sourceMappingURL=");
-                    smipper.verbose("Got the file", jsData.length, idx);
-                    if (idx == -1) {
-                        return baseUrl + ".map";
-                    }
-
-                    const end = jsData.indexOf("\n", idx + 21);
-                    const mapUrl = jsData.substring(idx + 21, end === -1 ? jsData.length : end);
-                    const match = /^(data:.+\/.+;)base64,/.exec(mapUrl);
-                    if (match) {
-                        assert(match[1] !== undefined);
-                        return mapUrl.substring(match[1].length);
-                    }
-                    if (mapUrl.indexOf("://") != -1) {
-                        return mapUrl;
-                    }
-                    return new URL(mapUrl, baseUrl).href;
-                })
-                .then((mapUrl) => {
-                    if (mapUrl.startsWith("base64,")) {
-                        return Buffer.from(mapUrl.substring(7), "base64").toString();
-                    }
-                    return load(smipper, mapUrl).then((r) => r.contents);
-                })
-                .then(async (sourceMapData: string) => {
-                    const parsed = JSON.parse(sourceMapData);
-                    const smap: sourceMap.SourceMapConsumer = await new sourceMap.SourceMapConsumer(parsed);
+            loadSourceMapWithLocalFallback(smipper, path)
+                .then((smap: sourceMap.SourceMapConsumer) => {
                     const pending = smipper.sourceMaps.get(path);
                     // sourceMaps.delete(path);
                     if (pending) {
@@ -77,4 +103,3 @@ export function loadUri(smipper: Smipper, path: string): Promise<sourceMap.Sourc
         }
     });
 }
-

@@ -65,9 +65,16 @@ export async function load(smipper: Smipper, filePath: string): Promise<LoadResu
             controller.abort();
         }, 10000);
 
-        const response = await fetch(filePath, { signal: controller.signal });
-        smipper.verbose(response.headers);
-        return response.text() || "";
+        try {
+            const response = await fetch(filePath, { signal: controller.signal });
+            smipper.verbose(response.headers);
+            if (!response.ok) {
+                throw new Error(`Failed to fetch ${filePath}: ${response.status} ${response.statusText}`);
+            }
+            return (await response.text()) || "";
+        } finally {
+            clearTimeout(timeoutId);
+        }
     }
 
     const response = await get();
